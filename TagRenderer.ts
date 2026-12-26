@@ -1,4 +1,4 @@
-import { TagTreeNode, sortNodes, normalizeTag } from "./utils";
+import { TagTreeNode, buildTagTree, sortNodes } from "./utils";
 import { TagMatchMode } from "./types";
 
 export interface TagRendererCallbacks {
@@ -47,112 +47,33 @@ export class TagRenderer {
       }
     }
 
-    // Build the tree from ALL tags to ensure parent nodes are created
-    const freq = filteredFreq; // Map<string, number> of *normalized* tags
-    const treeRoots = this.buildTagTree(freq, "/");
-    
-    // Restore expansion state after building the tree
+    const treeRoots = buildTagTree(filteredFreq);
     expansionManager.restoreExpansionState(treeRoots, searchQuery);
 
-    // Build flat list of all visible tags for keyboard navigation
-    const allVisibleTags: TagTreeNode[] = [];
-    const collectVisibleTags = (node: TagTreeNode) => {
-      allVisibleTags.push(node);
-      if (node.children.size > 0 && node.expanded) {
-        for (const child of sortNodes(node.children.values(), coTagSort)) {
-          collectVisibleTags(child);
+    // Collect keyboard targets in the same order as the rows we render.
+    const visibleTags: TagTreeNode[] = [];
+    const sortMode = coTagSort === "alpha" ? "alpha" : "count";
+    const expandDefault = Boolean(searchQuery);
+    const renderNodes = (nodes: Map<string, TagTreeNode>, depth: number) => {
+      for (const node of sortNodes(nodes.values(), sortMode)) {
+        node.expanded ??= expandDefault;
+        this.renderTagRow(container, node, depth);
+        visibleTags.push(node);
+        if (node.expanded && node.children.size > 0) {
+          renderNodes(node.children, depth + 1);
         }
       }
     };
-    
-    // Render all tags in a single unified list
-    if (treeRoots.size > 0) {
-      const allNodes = Array.from(treeRoots.values());
-      const sortedNodes = sortNodes(allNodes, coTagSort);
-      // Only expand by default when actively searching
-      const expandDefault = Boolean(searchQuery);
-      
-      for (const node of sortedNodes) {
-        this.renderTreeNode(container, node, 0, expandDefault);
-        collectVisibleTags(node);
-      }
-    }
-    
-    return allVisibleTags;
+
+    renderNodes(treeRoots, 0);
+    return visibleTags;
   }
 
-  /**
-   * Build a tag tree from a frequency map
-   */
-  private buildTagTree(freq: Map<string, number>, delimiter: string): Map<string, TagTreeNode> {
-    const allNodes = new Map<string, TagTreeNode>();
-    const treeRoots = new Map<string, TagTreeNode>();
-    
-    // Sort tags by frequency (descending) to ensure parent nodes are created first
-    const sortedTags = Array.from(freq.entries()).sort((a, b) => b[1] - a[1]);
-    
-    for (const [tag, count] of sortedTags) {
-      const parts = tag.split(delimiter);
-      let currentPath = "";
-      let parentNode: TagTreeNode | null = null;
-      
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        currentPath = currentPath ? `${currentPath}${delimiter}${part}` : part;
-        
-        let node = allNodes.get(currentPath);
-        if (!node) {
-          // Create new node
-          node = {
-            label: part,
-            full: currentPath,
-            count: 0,
-            exactCount: 0,
-            children: new Map()
-          };
-          allNodes.set(currentPath, node);
-          
-          // Add to parent if exists
-          if (parentNode) {
-            parentNode.children.set(part, node);
-          } else {
-            // This is a root node (no parent)
-            treeRoots.set(part, node);
-          }
-        }
-        
-        // Update counts
-        if (i === parts.length - 1) {
-          // This is the exact tag
-          node.exactCount = count;
-        }
-        node.count += count;
-        
-        parentNode = node;
-      }
-    }
-    
-    return treeRoots;
-  }
-
-  /**
-   * Render a single tag tree node
-   */
-  private renderTreeNode(
-    container: HTMLElement, 
-    node: TagTreeNode, 
-    depth: number, 
-    expandDefault: boolean
-  ): void {
+  private renderTagRow(container: HTMLElement, node: TagTreeNode, depth: number): void {
     const row = container.createDiv({ cls: "tag-row tag-hier" });
     row.setAttribute("data-depth", String(depth));
     row.setAttribute("data-tag", node.full);
     row.classList.toggle("has-children", node.children.size > 0);
-
-    // Initialize expansion state if not set
-    if (node.expanded === undefined) {
-      node.expanded = expandDefault;
-    }
 
     // Caret only if it has children
     const hasKids = node.children.size > 0;
@@ -256,13 +177,5 @@ export class TagRenderer {
       e.stopPropagation();
       this.callbacks.onToggleFacetMode(node.full);
     });
-
-    // Recursive rendering for children
-    if (node.children.size > 0 && node.expanded) {
-      const children = sortNodes(node.children.values(), "count"); // Default sort
-      for (const child of children) {
-        this.renderTreeNode(container, child, depth + 1, expandDefault);
-      }
-    }
   }
 }
